@@ -113,6 +113,21 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Build and Push patched NGINX base image to amoniacou GHCR
+        if: steps.check_ghcr.outputs.exists == 'false'
+        id: nginx_base
+        run: |
+          NGINX_IMAGE="ghcr.io/amoniacou/ingress-nginx/nginx:$(tr -d '\r\n' < images/nginx/TAG)"
+
+          if docker pull "$NGINX_IMAGE" 2>/dev/null; then
+            echo "Base image $NGINX_IMAGE already exists in GHCR. Skipping build."
+          else
+            docker build --tag "$NGINX_IMAGE" images/nginx/rootfs
+            docker push "$NGINX_IMAGE"
+          fi
+
+          echo "image=$NGINX_IMAGE" >> "$GITHUB_OUTPUT"
+
       # 5. Build and push the controller image to GHCR (only if the image doesn't exist)
       - name: Build and Push Controller Image to amoniacou GHCR
         if: steps.check_ghcr.outputs.exists == 'false'
@@ -120,6 +135,7 @@ jobs:
           TAG: ${{ steps.upstream.outputs.tag }}
           REGISTRY: ghcr.io/amoniacou/ingress-nginx
           IMAGE: controller
+          BASE_IMAGE: ${{ steps.nginx_base.outputs.image }}
           FULL_IMAGE_NAME: ghcr.io/amoniacou/ingress-nginx/controller:${{ steps.upstream.outputs.tag }}
         run: |
           echo "Starting the production build for Chainguard release: $TAG..."
@@ -131,18 +147,10 @@ jobs:
             sed -i 's/www-data.www-data/www-data:www-data/g' Dockerfile
           fi
           
-          # Determine the base image from the NGINX_BASE file if it exists, otherwise use a fallback image
-          if [ -f NGINX_BASE ]; then
-            CLEAN_BASE_IMAGE=$(cat NGINX_BASE | tr -d '\r\n')
-          else
-            echo "NGINX_BASE not found in this tag, using fallback image."
-            CLEAN_BASE_IMAGE="registry.k8s.io/ingress-nginx/nginx:v2.2.8"
-          fi
-          
-          echo "Using BASE_IMAGE: $CLEAN_BASE_IMAGE"
-          
+          echo "Using BASE_IMAGE: $BASE_IMAGE"
+
           # Run the build using the original Makefile
-          make REGISTRY=$REGISTRY TAG=$TAG BASE_IMAGE=$CLEAN_BASE_IMAGE build image
+          make REGISTRY=$REGISTRY TAG=$TAG BASE_IMAGE=$BASE_IMAGE build image
           
           echo "Pushing image to GHCR: $FULL_IMAGE_NAME"
           docker push "$FULL_IMAGE_NAME"
